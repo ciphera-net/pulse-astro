@@ -28,7 +28,7 @@ steps:
       - |
         COUNT=$(node -e "try{const r=require('/tmp/vitest.json');console.log(r.numTotalTests||0)}catch(e){console.log(0)}")
         echo "vitest collected $COUNT test(s)"
-        [ "$COUNT" -ge 19 ] || { echo "REFUSING: expected at least 19 tests, collected $COUNT — the suite shrank or stopped being collected"; exit 1; }
+        [ "$COUNT" -ge 31 ] || { echo "REFUSING: expected at least 31 tests, collected $COUNT — the suite shrank or stopped being collected"; exit 1; }
       - npm run build
       # The published package must stay dependency-free. A runtime dependency
       # here lands in every consumer's site, and this package exists to add
