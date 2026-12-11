@@ -51,12 +51,51 @@ export function hostnameFromSite(site: string | URL | undefined | null): string 
   }
 }
 
+/** Lower-case, trim, and drop ONE trailing slash. Nothing else is cut: a path,
+ *  a query or a fragment stays in the value so that `isValidServer` refuses
+ *  it, rather than quietly sending events somewhere the user did not write. */
+export function normalizeServer(input: string): string {
+  return input.trim().toLowerCase().replace(/\/$/, "")
+}
+
+/** An https origin and nothing else: `https://`, a hostname of the same
+ *  grammar as `isValidDomain`, an optional port from 1 to 65535. No path, no
+ *  query, no fragment, no user name. Like the domain, this shape cannot carry
+ *  a quote, a backslash or a line terminator into the injected JavaScript. */
+export function isValidServer(server: string): boolean {
+  const m = /^https:\/\/([^/?#:@\s]+)(?::([0-9]+))?$/.exec(server)
+  if (!m || m[1] === undefined || !isValidDomain(m[1])) return false
+  if (m[2] === undefined) return true
+  return /^[1-9][0-9]{0,4}$/.test(m[2]) && Number(m[2]) <= 65535
+}
+
+/** The `server` option as an origin, or null for Pulse Cloud. Unset and empty
+ *  both mean Pulse Cloud. Anything else that is not an https origin THROWS: a
+ *  mistyped server is a build error, never a silent fall back to Pulse Cloud,
+ *  which would send a self-hosted site's visits to a service its owner chose
+ *  not to use. */
+export function resolveServer(server: string | undefined | null): string | null {
+  if (server === undefined || server === null) return null
+  const s = normalizeServer(String(server))
+  if (s === "") return null
+  if (!isValidServer(s)) {
+    throw new Error(
+      `[pulse-astro] "${String(server)}" is not a valid server address. Enter your server's https address with no path, such as server: "https://analytics.example.com".`,
+    )
+  }
+  return s
+}
+
 export interface PulseOptions {
   /** The domain the site is registered under in Pulse. Defaults to the
    *  hostname of Astro's `site` config. If neither is available the tag is
    *  injected without `data-domain` and the tracker falls back to the browser's
    *  own hostname — which is correct for a single-domain site. */
   domain?: string
+  /** Self-hosted server. Leave this empty to use Pulse Cloud. If you run Pulse
+   *  Community Edition, enter your server's address, such as
+   *  https://analytics.example.com. */
+  server?: string
   /** @deprecated Ignored since 1.1.0. Switch clicks, copies and form submits
    *  in your site's settings in Pulse (Settings > General). */
   companion?: boolean
@@ -112,11 +151,21 @@ export function resolveDomain(
  *    would not, which is why this is not `type="module"`.
  *  - `window.pulseConfig` is assigned before either script is appended, because
  *    the tracker reads it during its own execution.
+ *
+ *  With a self-hosted `server`, the script loads from `<server>/script.js` and
+ *  the element carries `data-api="<server>"`, set before the append like
+ *  `data-domain`. An `api` option, when also set, still decides where events
+ *  go: it reaches the tracker through `window.pulseConfig` as before, and no
+ *  `data-api` is written, because the tracker reads the attribute first.
+ *  Without a server, the output is byte for byte what 1.1.0 emitted.
  */
 export function buildBootstrap(domain: string | null, options: PulseOptions = {}): string {
   if (domain !== null && !isValidDomain(domain)) {
     throw new Error(`[pulse-astro] refusing to inject an invalid domain: ${domain}`)
   }
+  // Throws on a server that is not an https origin, so nothing else can be
+  // interpolated below.
+  const server = resolveServer(options.server)
   const lines: string[] = ["(function(){", "var d=document,h=d.head||d.documentElement;if(!h)return;"]
 
   if (options.api) {
@@ -127,9 +176,13 @@ export function buildBootstrap(domain: string | null, options: PulseOptions = {}
   lines.push("function add(src,domain){")
   lines.push("var s=d.createElement('script');s.async=false;s.defer=true;")
   lines.push("if(domain)s.setAttribute('data-domain',domain);")
+  if (server !== null && !options.api) {
+    lines.push(`s.setAttribute('data-api',${JSON.stringify(server)});`)
+  }
   lines.push("s.src=src;h.appendChild(s);}")
 
-  lines.push(`add(${JSON.stringify(SCRIPT_URL)},${domain === null ? "null" : JSON.stringify(domain)});`)
+  const src = server === null ? SCRIPT_URL : `${server}/script.js`
+  lines.push(`add(${JSON.stringify(src)},${domain === null ? "null" : JSON.stringify(domain)});`)
 
   lines.push("})();")
   return lines.join("")

@@ -7,7 +7,19 @@ import {
   hostnameFromSite,
   resolveDomain,
   buildBootstrap,
+  normalizeServer,
+  isValidServer,
+  resolveServer,
 } from "./pulse.js"
+
+// What 1.1.0 emitted, copied byte for byte from its build. A self-hosted
+// server that is unset or empty must leave the output exactly as it was.
+const V110_DOMAIN =
+  "(function(){var d=document,h=d.head||d.documentElement;if(!h)return;function add(src,domain){var s=d.createElement('script');s.async=false;s.defer=true;if(domain)s.setAttribute('data-domain',domain);s.src=src;h.appendChild(s);}add(\"https://js.ciphera.net/script.js\",\"example.com\");})();"
+const V110_AUTODETECT =
+  "(function(){var d=document,h=d.head||d.documentElement;if(!h)return;function add(src,domain){var s=d.createElement('script');s.async=false;s.defer=true;if(domain)s.setAttribute('data-domain',domain);s.src=src;h.appendChild(s);}add(\"https://js.ciphera.net/script.js\",null);})();"
+const V110_API =
+  "(function(){var d=document,h=d.head||d.documentElement;if(!h)return;window.pulseConfig=Object.assign({},window.pulseConfig,{api:\"https://proxy.example.com\"});function add(src,domain){var s=d.createElement('script');s.async=false;s.defer=true;if(domain)s.setAttribute('data-domain',domain);s.src=src;h.appendChild(s);}add(\"https://js.ciphera.net/script.js\",\"example.com\");})();"
 
 describe("normalizeDomain", () => {
   it("strips scheme, path, query, fragment, port and a trailing dot", () => {
@@ -118,6 +130,107 @@ describe("buildBootstrap", () => {
   })
 })
 
+describe("the self-hosted server option", () => {
+  it("normalises case, whitespace and one trailing slash, and nothing else", () => {
+    expect(normalizeServer("  HTTPS://Analytics.Example.com/  ")).toBe("https://analytics.example.com")
+    expect(normalizeServer("https://analytics.example.com//")).toBe("https://analytics.example.com/")
+    expect(normalizeServer("https://analytics.example.com/pulse")).toBe("https://analytics.example.com/pulse")
+  })
+
+  it("accepts an https origin with an optional port", () => {
+    for (const s of [
+      "https://analytics.example.com",
+      "https://example.com",
+      "https://pulse.example.co.uk:8443",
+      "https://a.example.com:1",
+      "https://a.example.com:65535",
+      "https://xn--bcher-kva.example",
+    ]) {
+      expect(isValidServer(s), s).toBe(true)
+    }
+  })
+
+  it("refuses anything that is not an https origin", () => {
+    for (const s of [
+      "",
+      "http://analytics.example.com",
+      "analytics.example.com",
+      "//analytics.example.com",
+      "https://analytics.example.com/",
+      "https://analytics.example.com/pulse",
+      "https://analytics.example.com?x=1",
+      "https://analytics.example.com#x",
+      "https://user:pass@analytics.example.com",
+      "https://analytics.example.com:0",
+      "https://analytics.example.com:65536",
+      "https://analytics.example.com:0443",
+      "https://analytics.example.com:",
+      "https://localhost",
+      "https://127.0.0.1",
+      'https://a.com"+alert(1)+"',
+      "https://a.com\\evil",
+      "https://a.com\n",
+      "https://a .com",
+      "javascript:alert(1)",
+    ]) {
+      expect(isValidServer(s), JSON.stringify(s)).toBe(false)
+    }
+  })
+
+  it("resolves unset and empty to null, which is Pulse Cloud", () => {
+    expect(resolveServer(undefined)).toBeNull()
+    expect(resolveServer(null)).toBeNull()
+    expect(resolveServer("")).toBeNull()
+    expect(resolveServer("   ")).toBeNull()
+  })
+
+  it("resolves a valid address to its origin, with one trailing slash removed", () => {
+    expect(resolveServer("https://analytics.example.com/")).toBe("https://analytics.example.com")
+    expect(resolveServer("HTTPS://Analytics.Example.com:8443")).toBe("https://analytics.example.com:8443")
+  })
+
+  it("THROWS on an address it cannot use, instead of falling back to Pulse Cloud", () => {
+    expect(() => resolveServer("https://analytics.example.com/pulse")).toThrow(/not a valid server address/)
+    expect(() => resolveServer("http://analytics.example.com")).toThrow(/https address with no path/)
+    expect(() => resolveServer("analytics.example.com")).toThrow(/not a valid server address/)
+  })
+})
+
+describe("buildBootstrap with and without a self-hosted server", () => {
+  it("is byte for byte the 1.1.0 output when the server is unset or empty", () => {
+    expect(buildBootstrap("example.com")).toBe(V110_DOMAIN)
+    expect(buildBootstrap(null)).toBe(V110_AUTODETECT)
+    expect(buildBootstrap("example.com", { api: "https://proxy.example.com/" })).toBe(V110_API)
+    for (const server of [undefined, "", "   "]) {
+      expect(buildBootstrap("example.com", { server })).toBe(V110_DOMAIN)
+      expect(buildBootstrap(null, { server })).toBe(V110_AUTODETECT)
+      expect(buildBootstrap("example.com", { server, api: "https://proxy.example.com/" })).toBe(V110_API)
+    }
+  })
+
+  it("loads the script from the server and sends events to it", () => {
+    expect(buildBootstrap("example.com", { server: "https://analytics.example.com/" })).toBe(
+      "(function(){var d=document,h=d.head||d.documentElement;if(!h)return;function add(src,domain){var s=d.createElement('script');s.async=false;s.defer=true;if(domain)s.setAttribute('data-domain',domain);s.setAttribute('data-api',\"https://analytics.example.com\");s.src=src;h.appendChild(s);}add(\"https://analytics.example.com/script.js\",\"example.com\");})();",
+    )
+  })
+
+  it("lets an api option keep deciding where events go", () => {
+    const js = buildBootstrap("example.com", {
+      server: "https://analytics.example.com",
+      api: "https://proxy.example.com/",
+    })
+    expect(js).toContain('"https://analytics.example.com/script.js"')
+    expect(js).toContain('{api:"https://proxy.example.com"}')
+    expect(js).not.toContain("data-api")
+  })
+
+  it("refuses to interpolate a server that is not an https origin", () => {
+    expect(() => buildBootstrap("example.com", { server: 'https://a.com"+alert(1)+"' })).toThrow(
+      /not a valid server address/,
+    )
+  })
+})
+
 // The injected string IS the product. Running it proves the tag it builds,
 // which reading the source cannot: escaping, attribute order and the
 // set-before-append rule the tracker's `document.currentScript` read depends on.
@@ -147,6 +260,28 @@ describe("the bootstrap, executed", () => {
     const scripts = run(buildBootstrap("example.com", { companion: true }))
     expect(scripts).toHaveLength(1)
     expect(scripts[0]!.src).toBe(SCRIPT_URL)
+  })
+
+  it("with a server: one deferred, ordered script from the server, carrying data-api and data-domain", () => {
+    const [s, ...rest] = run(buildBootstrap("example.com", { server: "https://analytics.example.com" }))
+    expect(rest).toHaveLength(0)
+    expect(s!.src).toBe("https://analytics.example.com/script.js")
+    expect(s!.getAttribute("data-api")).toBe("https://analytics.example.com")
+    expect(s!.getAttribute("data-domain")).toBe("example.com")
+    expect(s!.async).toBe(false)
+    expect(s!.defer).toBe(true)
+  })
+
+  it("with a server and an api option: no data-api, so the api option still wins", () => {
+    ;(globalThis as unknown as { pulseConfig?: Record<string, unknown> }).pulseConfig = undefined
+    const [s] = run(
+      buildBootstrap("example.com", { server: "https://analytics.example.com", api: "https://proxy.example.com" }),
+    )
+    expect(s!.src).toBe("https://analytics.example.com/script.js")
+    expect(s!.hasAttribute("data-api")).toBe(false)
+    expect((globalThis as unknown as { pulseConfig: Record<string, unknown> }).pulseConfig.api).toBe(
+      "https://proxy.example.com",
+    )
   })
 
   it("assigns window.pulseConfig without clobbering an existing one", () => {

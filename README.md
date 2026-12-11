@@ -42,12 +42,30 @@ plan is enough to start.
 | Option | Default | What it does |
 |---|---|---|
 | `domain` | from `site` | The domain your site is registered under in Pulse Analytics. Pass this when `site` is not the domain you track, for example on a preview deployment. |
+| `server` | unset | Self-hosted server. Leave this empty to use Pulse Cloud. If you run Pulse Community Edition, enter your server's address, such as https://analytics.example.com. |
 | `api` | unset | Route events through your own proxy origin. Enter the origin only (`https://example.com`), without a path, because the tracker adds its own. |
 | `injectInDev` | `false` | Inject during `astro dev` too. This is off by default (see below). |
 
 ```js
 pulse({ domain: "example.com" })
 ```
+
+## Pulse Community Edition
+
+If you run Pulse Community Edition on your own server, set `server` to its
+address:
+
+```js
+pulse({ server: "https://analytics.example.com" })
+```
+
+The script then loads from your server, and the tracker sends events to it.
+Without `server`, nothing changes and your site uses Pulse Cloud. The address
+must start with `https://` and have no path; a trailing slash is fine. An
+address that does not fit stops the build with an error that says so. If you
+also set `api`, events go to that address instead. If your site sends a
+Content-Security-Policy, allow your server's address in `script-src` and
+`connect-src`.
 
 ## Three things worth knowing
 

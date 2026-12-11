@@ -1,8 +1,17 @@
 import type { AstroIntegration } from "astro"
-import { buildBootstrap, resolveDomain, type PulseOptions } from "./pulse.js"
+import { buildBootstrap, resolveDomain, resolveServer, type PulseOptions } from "./pulse.js"
 
 export type { PulseOptions }
-export { SCRIPT_URL, COMPANION_URL, normalizeDomain, isValidDomain, hostnameFromSite } from "./pulse.js"
+export {
+  SCRIPT_URL,
+  COMPANION_URL,
+  normalizeDomain,
+  isValidDomain,
+  hostnameFromSite,
+  normalizeServer,
+  isValidServer,
+  resolveServer,
+} from "./pulse.js"
 
 /**
  * Pulse Analytics — privacy-first web analytics for Astro.
@@ -38,7 +47,20 @@ export default function pulse(options: PulseOptions = {}): AstroIntegration {
         // A typo there is a silent no-data install, which is worth a build error.
         const { domain, source } = resolveDomain(options, config.site)
 
+        // Throws on a server that is not an https origin. Falling back to Pulse
+        // Cloud instead would send a self-hosted site's visits to a service its
+        // owner chose not to use.
+        const server = resolveServer(options.server)
+
         injectScript("head-inline", buildBootstrap(domain, options))
+
+        if (server !== null) {
+          logger.info(
+            options.api
+              ? `loading the script from ${server} and sending events to ${String(options.api).replace(/\/+$/, "")}`
+              : `loading the script from ${server} and sending events to it`,
+          )
+        }
 
         if (source === "browser") {
           logger.warn(
